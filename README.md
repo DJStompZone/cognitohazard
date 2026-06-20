@@ -83,10 +83,13 @@ If npm itself faceplants with `Exit handler never called!`, it is almost certain
 
 ## MVP features
 
-- Pseudonymous browser-install player bootstrap
+- Django User account registration/login/logout with DRF token auth
+- Authenticated, user-owned player game state
 - Persistent resources: Attention, Belief, Hosts, Reach, Gems, Virality, Resistance
-- Idle generator bars with upgrade costs
-- Normal gameplay Gem milestones
+- Economy loop: Attention unlocks/grows Belief generation, Belief buys Virality, and Attention + Belief convert into Hosts
+- Hosts increase server-side simulated production speed without increasing frontend polling frequency
+- Idle generator bars with Attention or Belief outputs and upgrade costs
+- One-time gameplay/referral/daily Gem milestones
 - Referral codes and referral links
 - Referral edge tracking and milestone rewards
 - Cosmetic-only Gem shop
@@ -94,34 +97,52 @@ If npm itself faceplants with `Exit handler never called!`, it is almost certain
 - Leaderboard
 - Dockerized Postgres + Redis + backend + frontend
 
-## Referral mechanics
+## Economy loop
 
-The frontend generates a random `install_id` and stores it in localStorage. The backend hashes that value before storing it as a `DeviceInstall`. This is enough for local MVP behavior and duplicate-install sanity checks.
+- **Attention**: “Humans have noticed the thought.” Early spread vectors generate it. It buys generator upgrades, including Belief-producing vectors.
+- **Belief**: “Humans are now repeating the thought unprompted.” Belief-producing vectors generate it after being unlocked/upgraded with Attention. Belief buys Virality mutations that multiply Attention generation.
+- **Hosts**: “Humans carrying the infection.” Hosts are created by spending Attention + Belief through host conversion. Hosts increase a server-side simulated speed multiplier; the frontend polling cadence does not increase with Hosts.
+- **Gems**: “Condensed friendship residue. Cosmetic only. Legally useless.” Gems come only from one-time milestones, referrals, daily/event rewards, and are spent only on cosmetics.
 
-It is not production fraud prevention. Real launch-grade referral validation needs account auth, abuse scoring, device/platform attestation where appropriate, rate limits, event delays, and human-friendly appeal flows. Otherwise the fraud goblins will eat your lunch and ask for dessert.
+Host conversion starts at 100 Attention + 10 Belief for 1 Host. Host speed uses `1 + log10(hosts + 1) * host_efficiency`, with `host_efficiency` starting at `0.25`.
+
+## Authentication and referral mechanics
+
+Users register and log in with Django's built-in `User` model. The API returns a DRF token, and the Vue MVP stores it in `localStorage` as `cognitohazard.authToken`; every player-specific request sends `Authorization: Token <token>`. This is pragmatic for local MVP development, but it is **not production-hardened**. A production sprint should revisit XSS hardening, token rotation, rate limiting, MFA/password reset, and session/CSRF tradeoffs.
+
+Registration can include a referral code manually or through `?ref=CODE` in the frontend URL. Valid referral registration creates a capped direct referral edge and grants cosmetic-only Gems to both accounts. Invalid referral codes reject registration so users get clear feedback. Self-referral is prevented by account ownership and duplicate username validation.
+
+Legacy anonymous `DeviceInstall` rows/models are retained only as a safe migration/deprecation path; active gameplay no longer accepts browser install IDs or frontend-supplied player IDs.
 
 ## API shape
 
-All write endpoints accept JSON.
+All write endpoints accept JSON. Player-specific endpoints require `Authorization: Token <token>` and derive the Player from `request.user`; the frontend must not send or trust `player_id`.
 
-- `POST /api/bootstrap/`
-  - `{ "install_id": "...", "referral_code": "OPTIONAL", "handle": "OPTIONAL" }`
-- `POST /api/state/`
-  - `{ "player_id": "uuid" }`
+- `POST /api/auth/register/`
+  - `{ "username": "alice", "email": "optional@example.test", "password": "min-8-chars", "referral_code": "OPTIONAL", "handle": "OPTIONAL" }`
+- `POST /api/auth/login/`
+  - `{ "username": "alice", "password": "min-8-chars" }`
+- `POST /api/auth/logout/`
+- `GET /api/auth/me/`
+- `GET /api/game/state/`
+- `POST /api/game/tick/`
+- `POST /api/game/convert-hosts/`
+- `POST /api/game/host-conversion/upgrade/`
+- `POST /api/game/host-efficiency/upgrade/`
 - `POST /api/upgrade/`
-  - `{ "player_id": "uuid", "code": "whisper" }`
+  - `{ "code": "whisper" }`
 - `POST /api/mutate/`
-  - `{ "player_id": "uuid", "mutation": "irony_shield" }`
+  - `{ "mutation": "irony_shield" }`
 - `POST /api/buy/`
-  - `{ "player_id": "uuid", "sku": "glitter-brain-worm" }`
+  - `{ "sku": "glitter-brain-worm" }`
 - `POST /api/rename/`
-  - `{ "player_id": "uuid", "handle": "DJ", "strain_name": "The Idea That Eats" }`
-- `GET /api/leaderboard/`
+  - `{ "handle": "DJ", "strain_name": "The Idea That Eats" }`
+- `GET /api/leaderboard/` is public
 
 ## Production TODOs
 
-- Real auth
-- CSRF/session strategy or token auth
+- Production-grade auth hardening and password reset flows
+- CSRF/session strategy review or stronger token lifecycle
 - Deployment-grade static serving or reverse proxy
 - API throttling
 - Referral abuse scoring

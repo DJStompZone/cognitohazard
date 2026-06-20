@@ -431,3 +431,26 @@ code {
     grid-template-columns: 1fr;
   }
 }
+
+.auth-panel {
+  max-width: 34rem;
+  margin: 1rem auto 0;
+  display: grid;
+  gap: 1rem;
+}
+
+.auth-form,
+.auth-form label {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.auth-form label {
+  color: #cdbfe0;
+}
+
+.stat small,
+.economy-copy {
+  color: #cdbfe0;
+  font-size: 0.82rem;
+}

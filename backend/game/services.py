@@ -3,14 +3,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from math import floor
+from math import floor, log10
 
+from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
 
 from .models import Cosmetic, DeviceInstall, Generator, Player, PlayerCosmetic, PlayerGenerator, Referral
 
 MAX_OFFLINE_SECONDS = 60 * 60 * 8
+BASE_ATTENTION_HOST_COST = 100
+BASE_BELIEF_HOST_COST = 10
+HOST_ATTENTION_COST_GROWTH = Decimal("1.18")
+HOST_BELIEF_COST_GROWTH = Decimal("1.15")
+BASE_HOSTS_PER_CONVERSION = 1
 
 
 @dataclass(frozen=True)
@@ -22,6 +28,45 @@ class TickResult:
     belief_gained: int
     hosts_gained: int
     gems_granted: int
+    speed_multiplier: float
+
+
+def get_or_create_player_for_user(user: User) -> Player:
+    """Return a user's Player, creating missing game state for authenticated users."""
+    player, created = Player.objects.get_or_create(
+        user=user,
+        defaults={"handle": (user.username or "Fresh Host")[:48]},
+    )
+    ensure_player_generators(player)
+    if created:
+        player.grant_gems(3, "welcome", "Welcome package: three suspiciously shiny starter Gems.")
+    return player
+
+
+def register_account(*, username: str, password: str, email: str = "", referral_code: str = "", handle: str = "") -> tuple[User, Player]:
+    """Create a Django user and owned Player atomically, including referral rewards."""
+    with transaction.atomic():
+        normalized_referral = (referral_code or "").strip().upper()
+        referrer = None
+        if normalized_referral:
+            referrer = Player.objects.select_for_update().filter(referral_code=normalized_referral).first()
+            if not referrer:
+                raise ValueError("Invalid referral code. The payload appears inert.")
+
+        user = User.objects.create_user(username=username.strip(), email=(email or "").strip(), password=password)
+        player = Player.objects.create(user=user, handle=(handle or username or "Fresh Host")[:48], referred_by=referrer)
+        ensure_player_generators(player)
+        player.grant_gems(3, "welcome", "Welcome package: three suspiciously shiny starter Gems.")
+
+        if referrer:
+            if referrer.user_id == user.id:
+                raise ValueError("Self-referral rejected. Nice try, ouroboros.")
+            referral_key = f"user:{user.id}"
+            Referral.objects.get_or_create(referrer=referrer, referred_player=player, defaults={"fingerprint_hash": referral_key})
+            player.grant_gems(1, f"referral:accepted:referred:{referrer.referral_code}", "Accepted a contaminated invitation.")
+            referrer.grant_gems(1, f"referral:accepted:referrer:{player.public_id}", f"{player.handle} accepted your cognitive payload.")
+
+    return user, player
 
 
 def bootstrap_player(*, install_id: str, referral_code: str | None = None, handle: str | None = None) -> tuple[Player, bool]:
@@ -68,77 +113,146 @@ def ensure_player_generators(player: Player) -> None:
             instance.save(update_fields=["level"])
 
 
+def host_speed_multiplier(player: Player) -> Decimal:
+    """Return the server-side simulated production speed from Hosts."""
+    return Decimal("1.000") + (Decimal(str(log10(player.hosts + 1))) * player.host_efficiency)
+
+
+def host_conversion_cost(player: Player) -> dict:
+    """Return current Attention+Belief cost and Hosts gained for manual conversion."""
+    level = player.host_conversion_level
+    return {
+        "attention": int(Decimal(BASE_ATTENTION_HOST_COST) * (HOST_ATTENTION_COST_GROWTH ** level)),
+        "belief": int(Decimal(BASE_BELIEF_HOST_COST) * (HOST_BELIEF_COST_GROWTH ** level)),
+        "hosts": BASE_HOSTS_PER_CONVERSION + level,
+    }
+
+
+def convert_hosts(player: Player) -> int:
+    """Spend Attention and Belief together to create Hosts."""
+    apply_tick(player)
+    cost = host_conversion_cost(player)
+    if player.attention < cost["attention"] or player.belief < cost["belief"]:
+        raise ValueError("Need more Attention and Belief to stabilize new Hosts.")
+    player.attention -= cost["attention"]
+    player.belief -= cost["belief"]
+    player.hosts += cost["hosts"]
+    player.lifetime_hosts += cost["hosts"]
+    player.reach += cost["hosts"] * 4
+    player.resistance = min(98, floor(player.hosts / 250))
+    player.save(update_fields=["attention", "belief", "hosts", "lifetime_hosts", "reach", "resistance", "updated_at"])
+    grant_gameplay_milestones(player)
+    update_referral_milestones(player)
+    return cost["hosts"]
+
+
+def upgrade_host_conversion(player: Player) -> None:
+    """Improve Hosts gained per conversion with Attention+Belief."""
+    apply_tick(player)
+    next_level = player.host_conversion_level + 1
+    attention_cost = int(250 * (Decimal("1.55") ** player.host_conversion_level))
+    belief_cost = int(35 * (Decimal("1.45") ** player.host_conversion_level))
+    if player.attention < attention_cost or player.belief < belief_cost:
+        raise ValueError("Need more Attention and Belief to improve conversion.")
+    player.attention -= attention_cost
+    player.belief -= belief_cost
+    player.host_conversion_level = next_level
+    player.save(update_fields=["attention", "belief", "host_conversion_level", "updated_at"])
+    grant_gameplay_milestones(player)
+
+
+def upgrade_host_efficiency(player: Player) -> None:
+    """Increase how strongly Hosts speed up simulated production."""
+    apply_tick(player)
+    step = int((player.host_efficiency - Decimal("0.250")) / Decimal("0.050"))
+    attention_cost = int(500 * (Decimal("1.7") ** max(step, 0)))
+    belief_cost = int(80 * (Decimal("1.55") ** max(step, 0)))
+    if player.attention < attention_cost or player.belief < belief_cost:
+        raise ValueError("Need more Attention and Belief to improve host efficiency.")
+    player.attention -= attention_cost
+    player.belief -= belief_cost
+    player.host_efficiency += Decimal("0.050")
+    player.save(update_fields=["attention", "belief", "host_efficiency", "updated_at"])
+    grant_gameplay_milestones(player)
+
+
 def apply_tick(player: Player) -> TickResult:
     """Apply offline/elapsed generator production to a player."""
     now = timezone.now()
     elapsed = max(0, int((now - player.last_tick_at).total_seconds()))
     capped_elapsed = min(elapsed, MAX_OFFLINE_SECONDS)
     if capped_elapsed <= 0:
-        return TickResult(0, 0, 0, 0, 0)
+        return TickResult(0, 0, 0, 0, 0, float(host_speed_multiplier(player)))
 
     ensure_player_generators(player)
+    speed = host_speed_multiplier(player)
+    effective_elapsed = int(capped_elapsed * speed)
     attention = 0
+    belief = 0
     for owned in player.generators.select_related("generator"):
         if owned.level <= 0:
             continue
-        completions = capped_elapsed // owned.generator.base_seconds
-        attention += completions * owned.generator.output_for_level(owned.level, player.virality)
+        completions = effective_elapsed // owned.generator.base_seconds
+        output = completions * owned.generator.output_for_level(owned.level, player.virality)
+        if owned.generator.output_resource == "belief":
+            belief += output
+        else:
+            attention += output
 
-    belief = floor(attention / 80)
-    hosts = max(0, floor((attention * float(player.virality)) / 240))
     player.attention += attention
     player.belief += belief
-    player.hosts += hosts
-    player.reach += max(hosts * 4, floor(attention / 50))
+    player.lifetime_attention += attention
+    player.lifetime_belief += belief
+    player.reach += floor(attention / 50)
     player.resistance = min(98, floor(player.hosts / 250))
     player.last_tick_at = now
-    player.save(update_fields=["attention", "belief", "hosts", "reach", "resistance", "last_tick_at", "updated_at"])
+    player.save(update_fields=["attention", "belief", "lifetime_attention", "lifetime_belief", "reach", "resistance", "last_tick_at", "updated_at"])
 
     gems_before = player.gems
+    if elapsed >= 60 * 60 * 20:
+        today = timezone.now().date().isoformat()
+        player.grant_gems(1, f"daily-return:{today}", "Daily return bonus: humanity forgot to uninstall you.")
     grant_gameplay_milestones(player)
     update_referral_milestones(player)
     player.refresh_from_db()
-    return TickResult(capped_elapsed, attention, belief, hosts, max(0, player.gems - gems_before))
+    return TickResult(capped_elapsed, attention, belief, 0, max(0, player.gems - gems_before), float(speed))
 
 
 def grant_gameplay_milestones(player: Player) -> None:
-    """Award cosmetic Gems for normal play milestones."""
-    thresholds = [25, 100, 500, 2_500, 10_000, 50_000, 250_000, 1_000_000]
-    for threshold in thresholds:
-        if player.hosts >= threshold:
-            player.grant_gems(
-                1,
-                f"milestone:hosts:{threshold}",
-                f"Gameplay milestone: infected {threshold:,} hosts without getting banned from reality.",
-            )
+    """Award one-time cosmetic Gems for normal play milestones."""
+    for threshold, amount in [(1_000, 1), (10_000, 2)]:
+        if player.lifetime_attention >= threshold:
+            player.grant_gems(amount, f"milestone:attention:{threshold}", f"Milestone: {threshold:,} lifetime Attention harvested.")
 
-    level_thresholds = [10, 25, 50, 100, 200]
-    total_level = player.total_generator_level
-    for threshold in level_thresholds:
+    for threshold, amount in [(100, 1), (1_000, 3)]:
+        if player.lifetime_belief >= threshold:
+            player.grant_gems(amount, f"milestone:belief:{threshold}", f"Milestone: {threshold:,} lifetime Belief condensed.")
+
+    for threshold, amount in [(10, 1), (100, 2), (1_000, 5)]:
+        if player.lifetime_hosts >= threshold or player.hosts >= threshold:
+            player.grant_gems(amount, f"milestone:hosts:{threshold}", f"Milestone: infected {threshold:,} Hosts without getting banned from reality.")
+
+    total_level = player.total_generator_level + player.host_conversion_level
+    for threshold, amount in [(5, 1), (10, 1), (25, 2), (50, 3), (100, 5)]:
         if total_level >= threshold:
-            player.grant_gems(
-                1,
-                f"milestone:generator-levels:{threshold}",
-                f"Gameplay milestone: upgraded infection vectors to level {threshold}.",
-            )
+            player.grant_gems(amount, f"milestone:upgrades:{threshold}", f"Milestone: completed {threshold} highly questionable upgrades.")
+
 
 
 def update_referral_milestones(player: Player) -> None:
     """Promote referral status and grant cosmetic-only rewards."""
     if hasattr(player, "incoming_referral"):
         referral = player.incoming_referral
-        if referral.status == Referral.ACCEPTED and player.hosts >= 25:
+        if referral.status == Referral.ACCEPTED and player.lifetime_attention >= 100:
             referral.status = Referral.STABILIZED
             referral.stabilized_at = timezone.now()
             referral.save(update_fields=["status", "stabilized_at"])
-            player.grant_gems(1, f"referral:stabilized:referred:{referral.referrer.public_id}", "Your infection stabilized. Horrible news for humanity.")
-            referral.referrer.grant_gems(2, f"referral:stabilized:referrer:{player.public_id}", f"{player.handle} stabilized as an active host.")
-        if referral.status == Referral.STABILIZED and player.hosts >= 100:
+            referral.referrer.grant_gems(2, f"referral:attention100:referrer:{player.public_id}", f"{player.handle} reached 100 Attention.")
+        if referral.status == Referral.STABILIZED and player.hosts >= 10:
             referral.status = Referral.ACTIVE
             referral.active_at = timezone.now()
             referral.save(update_fields=["status", "active_at"])
-            player.grant_gems(2, f"referral:active:referred:{referral.referrer.public_id}", "You became an active carrier. Please cough responsibly.")
-            referral.referrer.grant_gems(3, f"referral:active:referrer:{player.public_id}", f"{player.handle} became an active carrier.")
+            referral.referrer.grant_gems(3, f"referral:hosts10:referrer:{player.public_id}", f"{player.handle} reached 10 Hosts.")
 
     direct_count = player.outgoing_referrals.count()
     for threshold in [1, 3, 5, 10, 25, 50]:
@@ -221,6 +335,7 @@ def serialize_state(player: Player, tick: TickResult | None = None) -> dict:
                 "level": level,
                 "base_seconds": generator.base_seconds,
                 "output": generator.output_for_level(level, player.virality),
+                "output_resource": generator.output_resource,
                 "next_cost": generator.cost_for_level(level),
                 "unlocked": player.hosts >= generator.unlock_hosts,
                 "unlock_hosts": generator.unlock_hosts,
@@ -272,6 +387,9 @@ def serialize_state(player: Player, tick: TickResult | None = None) -> dict:
                 "reach": player.reach,
                 "gems": player.gems,
                 "total_gems_earned": player.total_gems_earned,
+                "lifetime_attention": player.lifetime_attention,
+                "lifetime_belief": player.lifetime_belief,
+                "lifetime_hosts": player.lifetime_hosts,
                 "virality": float(player.virality),
                 "resistance": player.resistance,
             },
@@ -280,5 +398,17 @@ def serialize_state(player: Player, tick: TickResult | None = None) -> dict:
         "cosmetics": cosmetics,
         "referrals": referrals,
         "feed": feed,
+        "economy": {
+            "host_speed_multiplier": float(host_speed_multiplier(player)),
+            "host_efficiency": float(player.host_efficiency),
+            "host_conversion_level": player.host_conversion_level,
+            "host_conversion_cost": host_conversion_cost(player),
+            "copy": {
+                "attention": "Humans have noticed the thought.",
+                "belief": "Humans are now repeating the thought unprompted.",
+                "hosts": "Humans carrying the infection.",
+                "gems": "Condensed friendship residue. Cosmetic only. Legally useless.",
+            },
+        },
         "tick": tick.__dict__ if tick else None,
     }
