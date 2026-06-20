@@ -1,0 +1,17 @@
+{
+  "name": "Django Backend Development",
+  "dockerComposeFile": "../docker-compose.yml",
+  "service": "backend",
+  "workspaceFolder": "/app",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "openai.codex"
+      ],
+      "settings": {
+        "codex.sandbox.enabled": false
+      }
+    }
+  },
+  "shutdownAction": "stopCompose"
+}
