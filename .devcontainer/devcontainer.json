@@ -1,9 +1,10 @@
 {
-  "name": "Django Backend Development",
+  "name": "Cognitohazard Development",
   "dockerComposeFile": "../docker-compose.yml",
   "service": "backend",
-  "workspaceFolder": "/app",
-  "postCreateCommand": "python scripts/init_local_env.py",
+  "workspaceFolder": "/workspace",
+  "initializeCommand": "python3 scripts/init_local_env.py || python scripts/init_local_env.py",
+  "postCreateCommand": "cd /workspace/backend && python manage.py migrate",
   "customizations": {
     "vscode": {
       "extensions": [
