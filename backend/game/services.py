@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from math import floor
 
+from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
 
@@ -22,6 +23,44 @@ class TickResult:
     belief_gained: int
     hosts_gained: int
     gems_granted: int
+
+
+def get_or_create_player_for_user(user: User) -> Player:
+    """Return a user's Player, creating missing game state for authenticated users."""
+    player, created = Player.objects.get_or_create(
+        user=user,
+        defaults={"handle": (user.username or "Fresh Host")[:48]},
+    )
+    ensure_player_generators(player)
+    if created:
+        player.grant_gems(3, "welcome", "Welcome package: three suspiciously shiny starter Gems.")
+    return player
+
+
+def register_account(*, username: str, password: str, email: str = "", referral_code: str = "", handle: str = "") -> tuple[User, Player]:
+    """Create a Django user and owned Player atomically, including referral rewards."""
+    with transaction.atomic():
+        normalized_referral = (referral_code or "").strip().upper()
+        referrer = None
+        if normalized_referral:
+            referrer = Player.objects.select_for_update().filter(referral_code=normalized_referral).first()
+            if not referrer:
+                raise ValueError("Invalid referral code. The payload appears inert.")
+
+        user = User.objects.create_user(username=username.strip(), email=(email or "").strip(), password=password)
+        player = Player.objects.create(user=user, handle=(handle or username or "Fresh Host")[:48], referred_by=referrer)
+        ensure_player_generators(player)
+        player.grant_gems(3, "welcome", "Welcome package: three suspiciously shiny starter Gems.")
+
+        if referrer:
+            if referrer.user_id == user.id:
+                raise ValueError("Self-referral rejected. Nice try, ouroboros.")
+            referral_key = f"user:{user.id}"
+            Referral.objects.get_or_create(referrer=referrer, referred_player=player, defaults={"fingerprint_hash": referral_key})
+            player.grant_gems(1, f"referral:accepted:referred:{referrer.referral_code}", "Accepted a contaminated invitation.")
+            referrer.grant_gems(1, f"referral:accepted:referrer:{player.public_id}", f"{player.handle} accepted your cognitive payload.")
+
+    return user, player
 
 
 def bootstrap_player(*, install_id: str, referral_code: str | None = None, handle: str | None = None) -> tuple[Player, bool]:
