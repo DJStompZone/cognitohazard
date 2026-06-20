@@ -3,6 +3,7 @@
   "dockerComposeFile": "../docker-compose.yml",
   "service": "backend",
   "workspaceFolder": "/app",
+  "postCreateCommand": "python scripts/init_local_env.py",
   "customizations": {
     "vscode": {
       "extensions": [
