@@ -1,0 +1,13 @@
+.git
+.gitignore
+local.env
+.env
+secrets/*.txt
+__pycache__
+*.pyc
+.pytest_cache
+.venv
+node_modules
+dist
+coverage
+.DS_Store

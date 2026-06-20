@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.env
+local.env
+.venv/
+db.sqlite3
+node_modules/
+dist/
+.DS_Store
+.vscode/
+.idea/
+coverage/
+.pytest_cache/
+
+# Local secret material. Keep *.example files committed.
+secrets/*.txt
+!secrets/*.txt.example
