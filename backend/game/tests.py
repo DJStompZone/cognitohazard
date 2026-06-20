@@ -6,13 +6,14 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
 from .models import Generator, Player, Referral
-from .services import apply_tick, get_or_create_player_for_user, upgrade_generator
+from .services import apply_tick, convert_hosts, grant_gameplay_milestones, get_or_create_player_for_user, host_speed_multiplier, mutate_player, upgrade_generator
 
 
 class AuthGameTests(TestCase):
     def setUp(self):
         self.client = APIClient()
-        Generator.objects.create(code="whisper", name="Whisper", description="Starter vector", base_output=2, base_seconds=1, base_cost=4)
+        Generator.objects.create(code="whisper", name="Whisper", description="Starter vector", base_output=2, base_seconds=1, base_cost=4, output_resource="attention")
+        Generator.objects.create(code="group-chat", name="Group Chat", description="Belief vector", base_output=3, base_seconds=1, base_cost=10, output_resource="belief")
 
     def register(self, username="alice", referral_code=""):
         return self.client.post("/api/auth/register/", {"username": username, "password": "correct-horse", "email": f"{username}@x.test", "referral_code": referral_code}, format="json")
@@ -93,6 +94,65 @@ class AuthGameTests(TestCase):
         owned = upgrade_generator(player, "whisper")
         self.assertEqual(owned.level, 2)
 
+
+    def test_belief_generator_earns_belief_after_attention_upgrade(self):
+        self.auth()
+        player = User.objects.get(username="alice").player
+        player.attention = 100
+        player.last_tick_at = timezone.now() - timezone.timedelta(seconds=5)
+        player.save(update_fields=["attention", "last_tick_at"])
+        upgrade_generator(player, "group-chat")
+        player.last_tick_at = timezone.now() - timezone.timedelta(seconds=5)
+        player.save(update_fields=["last_tick_at"])
+        tick = apply_tick(player)
+        player.refresh_from_db()
+        self.assertGreater(tick.belief_gained, 0)
+        self.assertGreater(player.lifetime_belief, 0)
+
+    def test_spending_belief_improves_attention_generation(self):
+        self.auth()
+        player = User.objects.get(username="alice").player
+        player.belief = 30
+        player.save(update_fields=["belief"])
+        before = player.virality
+        mutate_player(player, "irony_shield")
+        player.refresh_from_db()
+        self.assertLess(player.belief, 30)
+        self.assertGreater(player.virality, before)
+
+    def test_attention_and_belief_spent_to_gain_hosts(self):
+        self.auth()
+        player = User.objects.get(username="alice").player
+        player.attention = 100
+        player.belief = 10
+        player.save(update_fields=["attention", "belief"])
+        gained = convert_hosts(player)
+        player.refresh_from_db()
+        self.assertEqual(gained, 1)
+        self.assertEqual(player.hosts, 2)
+        self.assertEqual(player.attention, 0)
+        self.assertEqual(player.belief, 0)
+
+    def test_hosts_increase_simulated_speed_without_extra_requests(self):
+        self.auth()
+        player = User.objects.get(username="alice").player
+        base = host_speed_multiplier(player)
+        player.hosts = 100
+        player.save(update_fields=["hosts"])
+        self.assertGreater(host_speed_multiplier(player), base)
+
+    def test_milestone_gems_are_one_time(self):
+        self.auth()
+        player = User.objects.get(username="alice").player
+        player.lifetime_attention = 1_000
+        player.save(update_fields=["lifetime_attention"])
+        grant_gameplay_milestones(player)
+        player.refresh_from_db()
+        first = player.gems
+        grant_gameplay_milestones(player)
+        player.refresh_from_db()
+        self.assertEqual(player.gems, first)
+
     def test_valid_and_invalid_referral_registration(self):
         ref = self.register("ref")
         code = ref.data["player"]["referral_code"]
@@ -105,6 +165,29 @@ class AuthGameTests(TestCase):
         invited_player = User.objects.get(username="invited").player
         self.assertGreaterEqual(referrer.gems, 4)
         self.assertGreaterEqual(invited_player.gems, 4)
+
+
+    def test_referral_progress_milestones_reward_referrer_once(self):
+        ref = self.register("ref")
+        code = ref.data["player"]["referral_code"]
+        self.register("invited", referral_code=code)
+        referrer = User.objects.get(username="ref").player
+        invited = User.objects.get(username="invited").player
+        before = referrer.gems
+        invited.lifetime_attention = 100
+        invited.save(update_fields=["lifetime_attention"])
+        from .services import update_referral_milestones
+        update_referral_milestones(invited)
+        referrer.refresh_from_db()
+        after_attention = referrer.gems
+        self.assertEqual(after_attention, before + 2)
+        invited.hosts = 10
+        invited.lifetime_hosts = 10
+        invited.save(update_fields=["hosts", "lifetime_hosts"])
+        update_referral_milestones(invited)
+        update_referral_milestones(invited)
+        referrer.refresh_from_db()
+        self.assertEqual(referrer.gems, after_attention + 3)
 
     def test_referral_rewards_are_idempotent(self):
         ref = self.register("ref")

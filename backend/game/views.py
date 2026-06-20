@@ -1,13 +1,13 @@
 """API views for the Cognitohazard MVP."""
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework import status
 
 from .models import Player
 from .serializers import CosmeticSerializer, LoginSerializer, MutationSerializer, RegisterSerializer, RenameSerializer, UpgradeSerializer
-from .services import apply_tick, buy_cosmetic, get_or_create_player_for_user, mutate_player, register_account, serialize_state, upgrade_generator
+from .services import apply_tick, buy_cosmetic, convert_hosts, get_or_create_player_for_user, mutate_player, register_account, serialize_state, upgrade_generator, upgrade_host_conversion, upgrade_host_efficiency
 
 
 def _auth_payload(user, player, token=None):
@@ -87,6 +87,41 @@ def upgrade(request, unused=None):
     player = get_or_create_player_for_user(request.user)
     try:
         upgrade_generator(player, serializer.validated_data.get("code") or unused)
+    except ValueError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(serialize_state(player))
+
+
+@api_view(["POST"])
+def convert(request):
+    """Spend Attention and Belief to create Hosts for the authenticated player."""
+    player = get_or_create_player_for_user(request.user)
+    try:
+        gained = convert_hosts(player)
+    except ValueError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    payload = serialize_state(player)
+    payload["converted_hosts"] = gained
+    return Response(payload)
+
+
+@api_view(["POST"])
+def host_conversion_upgrade(request):
+    """Improve Hosts gained per conversion."""
+    player = get_or_create_player_for_user(request.user)
+    try:
+        upgrade_host_conversion(player)
+    except ValueError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(serialize_state(player))
+
+
+@api_view(["POST"])
+def host_efficiency_upgrade(request):
+    """Improve server-side simulated speed from Hosts."""
+    player = get_or_create_player_for_user(request.user)
+    try:
+        upgrade_host_efficiency(player)
     except ValueError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     return Response(serialize_state(player))

@@ -31,6 +31,11 @@ class Player(models.Model):
     reach = models.BigIntegerField(default=5)
     gems = models.IntegerField(default=0)
     total_gems_earned = models.IntegerField(default=0)
+    lifetime_attention = models.BigIntegerField(default=0)
+    lifetime_belief = models.BigIntegerField(default=0)
+    lifetime_hosts = models.BigIntegerField(default=1)
+    host_conversion_level = models.PositiveIntegerField(default=0)
+    host_efficiency = models.DecimalField(max_digits=5, decimal_places=3, default=Decimal("0.250"))
     virality = models.DecimalField(max_digits=8, decimal_places=3, default=Decimal("1.000"))
     resistance = models.IntegerField(default=0)
     last_tick_at = models.DateTimeField(default=timezone.now)
@@ -106,6 +111,7 @@ class Generator(models.Model):
     base_output = models.PositiveIntegerField(default=1)
     base_seconds = models.PositiveIntegerField(default=5)
     base_cost = models.PositiveIntegerField(default=10)
+    output_resource = models.CharField(max_length=16, choices=[("attention", "Attention"), ("belief", "Belief")], default="attention")
     unlock_hosts = models.PositiveIntegerField(default=0)
     sort_order = models.PositiveIntegerField(default=0)
 
@@ -119,10 +125,11 @@ class Generator(models.Model):
         return int(Decimal(self.base_cost) * (Decimal("1.42") ** level))
 
     def output_for_level(self, level: int, virality: Decimal) -> int:
-        """Calculate Attention emitted on each completed bar."""
+        """Calculate resource emitted on each completed bar."""
         if level <= 0:
             return 0
-        scaled = Decimal(self.base_output) * Decimal(level) * (Decimal("1.11") ** max(level - 1, 0)) * virality
+        multiplier = virality if self.output_resource == "attention" else Decimal("1.000")
+        scaled = Decimal(self.base_output) * Decimal(level) * (Decimal("1.11") ** max(level - 1, 0)) * multiplier
         return max(1, int(scaled))
 
 

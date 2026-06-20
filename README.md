@@ -86,14 +86,25 @@ If npm itself faceplants with `Exit handler never called!`, it is almost certain
 - Django User account registration/login/logout with DRF token auth
 - Authenticated, user-owned player game state
 - Persistent resources: Attention, Belief, Hosts, Reach, Gems, Virality, Resistance
-- Idle generator bars with upgrade costs
-- Normal gameplay Gem milestones
+- Economy loop: Attention unlocks/grows Belief generation, Belief buys Virality, and Attention + Belief convert into Hosts
+- Hosts increase server-side simulated production speed without increasing frontend polling frequency
+- Idle generator bars with Attention or Belief outputs and upgrade costs
+- One-time gameplay/referral/daily Gem milestones
 - Referral codes and referral links
 - Referral edge tracking and milestone rewards
 - Cosmetic-only Gem shop
 - Mutation purchases with Belief
 - Leaderboard
 - Dockerized Postgres + Redis + backend + frontend
+
+## Economy loop
+
+- **Attention**: “Humans have noticed the thought.” Early spread vectors generate it. It buys generator upgrades, including Belief-producing vectors.
+- **Belief**: “Humans are now repeating the thought unprompted.” Belief-producing vectors generate it after being unlocked/upgraded with Attention. Belief buys Virality mutations that multiply Attention generation.
+- **Hosts**: “Humans carrying the infection.” Hosts are created by spending Attention + Belief through host conversion. Hosts increase a server-side simulated speed multiplier; the frontend polling cadence does not increase with Hosts.
+- **Gems**: “Condensed friendship residue. Cosmetic only. Legally useless.” Gems come only from one-time milestones, referrals, daily/event rewards, and are spent only on cosmetics.
+
+Host conversion starts at 100 Attention + 10 Belief for 1 Host. Host speed uses `1 + log10(hosts + 1) * host_efficiency`, with `host_efficiency` starting at `0.25`.
 
 ## Authentication and referral mechanics
 
@@ -115,6 +126,9 @@ All write endpoints accept JSON. Player-specific endpoints require `Authorizatio
 - `GET /api/auth/me/`
 - `GET /api/game/state/`
 - `POST /api/game/tick/`
+- `POST /api/game/convert-hosts/`
+- `POST /api/game/host-conversion/upgrade/`
+- `POST /api/game/host-efficiency/upgrade/`
 - `POST /api/upgrade/`
   - `{ "code": "whisper" }`
 - `POST /api/mutate/`

@@ -16,6 +16,7 @@ const authForm = ref({ username: '', email: '', password: '', handle: '' })
 let refreshTimer = null
 
 const resources = computed(() => state.value?.player?.resources || {})
+const economy = computed(() => state.value?.economy || {})
 const player = computed(() => state.value?.player || {})
 const isAuthenticated = computed(() => Boolean(authUser.value && getStoredToken()))
 const referralCodeFromUrl = computed(() => new URLSearchParams(window.location.search).get('ref') || '')
@@ -86,6 +87,9 @@ async function refresh() {
 }
 async function loadLeaderboard() { leaderboard.value = await api.leaderboard().catch(() => []) }
 async function upgrade(code) { await withBusy(async () => { state.value = await api.upgrade(code); setNotice('Infection vector upgraded. Humanity remains disappointing.') }) }
+async function convertHosts() { await withBusy(async () => { state.value = await api.convertHosts(); setNotice(`Stabilized ${state.value.converted_hosts || economy.value.host_conversion_cost?.hosts || 1} new host(s).`) }) }
+async function upgradeHostConversion() { await withBusy(async () => { state.value = await api.upgradeHostConversion(); setNotice('Host conversion improved. Very normal use of persuasion.') }) }
+async function upgradeHostEfficiency() { await withBusy(async () => { state.value = await api.upgradeHostEfficiency(); setNotice('Hosts now accelerate simulated production harder. Polling remains sane.') }) }
 async function mutate(code) { await withBusy(async () => { state.value = await api.mutate(code); setNotice('Mutation acquired. The thought has grown teeth.') }) }
 async function buy(sku) { await withBusy(async () => { state.value = await api.buy(sku); setNotice('Cosmetic purchased. This has no strategic value, which makes it art.') }) }
 async function rename() { await withBusy(async () => { state.value = await api.rename(handleInput.value, strainInput.value); setNotice('Identity updated. The paperwork screams quietly.') }) }
@@ -140,18 +144,22 @@ onUnmounted(() => { if (refreshTimer) window.clearInterval(refreshTimer) })
         <article class="stat panel">
           <span>Attention</span>
           <strong>{{ formatNumber(resources.attention) }}</strong>
+          <small>{{ economy.copy?.attention }}</small>
         </article>
         <article class="stat panel">
           <span>Belief</span>
           <strong>{{ formatNumber(resources.belief) }}</strong>
+          <small>{{ economy.copy?.belief }}</small>
         </article>
         <article class="stat panel">
           <span>Hosts</span>
           <strong>{{ formatNumber(resources.hosts) }}</strong>
+          <small>{{ economy.copy?.hosts }}</small>
         </article>
         <article class="stat panel gems">
           <span>Gems</span>
           <strong>{{ formatNumber(resources.gems) }}</strong>
+          <small>{{ economy.copy?.gems }}</small>
         </article>
       </section>
 
@@ -182,7 +190,7 @@ onUnmounted(() => { if (refreshTimer) window.clearInterval(refreshTimer) })
                   <span v-if="generator.level > 0"></span>
                 </div>
                 <small>
-                  Output: {{ formatNumber(generator.output) }} Attention / bar · Fill: {{ generator.base_seconds }}s
+                  Output: {{ formatNumber(generator.output) }} {{ generator.output_resource }} / bar · Fill: {{ generator.base_seconds }}s
                 </small>
               </div>
               <button :disabled="busy || !generator.unlocked || resources.attention < generator.next_cost" @click="upgrade(generator.code)">
@@ -206,6 +214,32 @@ onUnmounted(() => { if (refreshTimer) window.clearInterval(refreshTimer) })
                 <button :disabled="busy || resources.belief < mutation.cost" @click="mutate(mutation.code)">
                   Mutate · {{ mutation.cost }} Belief
                 </button>
+              </article>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Host Economy</p>
+                <h2>Convert Attention + Belief</h2>
+              </div>
+            </div>
+            <p class="economy-copy">Spend Attention and Belief together to create Hosts. Hosts increase the server-side simulated speed multiplier, not browser polling.</p>
+            <div class="cards two">
+              <article class="card">
+                <h3>Stabilize Hosts</h3>
+                <p>Cost: {{ formatNumber(economy.host_conversion_cost?.attention) }} Attention + {{ formatNumber(economy.host_conversion_cost?.belief) }} Belief</p>
+                <p>Gain: {{ formatNumber(economy.host_conversion_cost?.hosts) }} Hosts · Speed: {{ Number(economy.host_speed_multiplier || 1).toFixed(2) }}x</p>
+                <button :disabled="busy || resources.attention < economy.host_conversion_cost?.attention || resources.belief < economy.host_conversion_cost?.belief" @click="convertHosts">
+                  Stabilize Host
+                </button>
+              </article>
+              <article class="card">
+                <h3>Conversion Lab</h3>
+                <p>Improve Hosts per conversion or host speed efficiency. Both cost power resources, never Gems.</p>
+                <button :disabled="busy" @click="upgradeHostConversion">Improve Conversion</button>
+                <button :disabled="busy" @click="upgradeHostEfficiency">Improve Host Efficiency</button>
               </article>
             </div>
           </section>

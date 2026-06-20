@@ -448,3 +448,9 @@ code {
 .auth-form label {
   color: #cdbfe0;
 }
+
+.stat small,
+.economy-copy {
+  color: #cdbfe0;
+  font-size: 0.82rem;
+}
